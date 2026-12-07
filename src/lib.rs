@@ -218,7 +218,7 @@ pub fn problems(st: &Startup, l: &Live) -> Vec<String> {
         p.push(format!("GPU is hot ({:.0}C): clean fans / check airflow", g.temp));
     }
     for d in l.disks.iter().filter(|d| d.total > 0.0 && (d.free / d.total < 0.10 || d.free < 10.0 * GB)) {
-        p.push(format!("Disk {} is almost full ({:.0} GB free)", d.mount, d.free / GB));
+        p.push(format!("Disk {} is almost full: only {:.0} GB free, clear space or run Disk Cleanup", d.mount, d.free / GB));
     }
     match (l.ping.last, l.ping.avg) {
         (None, _) => p.push(format!("No internet: ping to {PING_HOST} timed out")),
@@ -232,10 +232,10 @@ pub fn problems(st: &Startup, l: &Live) -> Vec<String> {
         p.push(format!("Unstable ping (jitter {j:.0} ms): try a cable instead of Wi-Fi"));
     }
     for c in st.valorant.iter().filter(|c| !c.ok) {
-        p.push(format!("Valorant: {} {}", c.name, c.detail));
+        p.push(format!("Valorant needs {}: {}", c.name, c.detail));
     }
     for c in st.fps.iter().filter(|c| !c.ok) {
-        p.push(format!("FPS: {} {}", c.name, c.detail));
+        p.push(format!("{} is costing FPS: {}", c.name, c.detail));
     }
     if let Some(b) = &l.battery {
         if !b.plugged_in {
@@ -255,13 +255,16 @@ pub fn problems(st: &Startup, l: &Live) -> Vec<String> {
         ));
     }
     if st.crashes > 0 {
-        p.push(format!("{} crash / unexpected shutdown(s) in the last 7 days (Event Viewer > System > Critical)", st.crashes));
+        p.push(format!(
+            "{} crash(es) or unexpected shutdown(s) in 7 days: see Event Viewer > Windows Logs > System, Critical",
+            st.crashes
+        ));
     }
     for d in &st.bad_devices {
-        p.push(format!("Device has a driver problem: {d} (check Device Manager)"));
+        p.push(format!("{d} has a driver problem: update or reinstall it in Device Manager"));
     }
     if st.reboot_pending {
-        p.push("Windows Update is waiting for a restart".into());
+        p.push("Windows Update is waiting for a restart: restart when you can".into());
     }
     p
 }
@@ -465,7 +468,7 @@ fn tpm_is_2_0(out: &str) -> bool {
 
 fn vanguard_state(out: &str) -> (bool, &'static str) {
     if out.contains("RUNNING") {
-        (true, "vgk driver running")
+        (true, "driver running")
     } else if out.contains("SERVICE_NAME") {
         (false, "installed but not running: reboot your PC")
     } else {
