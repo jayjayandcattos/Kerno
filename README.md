@@ -1,4 +1,4 @@
-# PcStat
+# Kerno
 
 Your PC's health in one glance, in the terminal.
 
