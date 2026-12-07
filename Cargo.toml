@@ -1,11 +1,13 @@
 [package]
-name = "pcstat"
+name = "kerno"
 version = "0.1.0"
 edition = "2021"
-description = "PC stats at a glance: CPU, RAM, top apps, disks and Valorant readiness (TPM / Secure Boot / Vanguard)."
+description = "Windows PC stats at a glance, in the terminal or a window: CPU, RAM, GPU, network, top apps, disks, problems and Valorant readiness."
 license = "MIT"
 readme = "README.md"
 # No `authors` on purpose: keeps names/emails out of the published crate.
 
 [dependencies]
+# glow (OpenGL) backend: smaller than the default wgpu, and wgpu 30's DX12 backend doesn't compile with current deps.
+eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts", "accesskit"] }
 sysinfo = "0.33"
