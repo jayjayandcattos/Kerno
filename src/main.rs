@@ -80,7 +80,7 @@ fn top_apps(sys: &System) -> Vec<(String, (u64, f32))> {
         e.1 += p.cpu_usage();
     }
     let mut v: Vec<_> = apps.into_iter().collect();
-    v.sort_by(|a, b| b.1 .0.cmp(&a.1 .0));
+    v.sort_by_key(|a| std::cmp::Reverse(a.1 .0));
     v.truncate(TOP_APPS);
     v
 }
