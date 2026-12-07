@@ -1,0 +1,11 @@
+[package]
+name = "pcstat"
+version = "0.1.0"
+edition = "2021"
+description = "PC stats at a glance: CPU, RAM, top apps, disks and Valorant readiness (TPM / Secure Boot / Vanguard)."
+license = "MIT"
+readme = "README.md"
+# No `authors` on purpose: keeps names/emails out of the published crate.
+
+[dependencies]
+sysinfo = "0.33"

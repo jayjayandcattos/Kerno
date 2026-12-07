@@ -1,0 +1,19 @@
+# Build output
+/target/
+
+# Secrets / local config - never commit these
+.env
+.env.*
+*.pem
+*.key
+*.pfx
+*.p12
+secrets.*
+
+# Local tooling / editor junk
+.claude/
+.vscode/
+.idea/
+*.log
+Thumbs.db
+.DS_Store
