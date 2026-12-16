@@ -1,8 +1,8 @@
 [package]
 name = "kerno"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
-description = "Windows PC stats at a glance, in the terminal or a window: CPU, RAM, GPU, network, top apps, disks, problems and Valorant readiness."
+description = "Windows PC health at a glance: battery, virtual memory, security audit, notifications, network and top apps, in a customizable desktop window or the terminal."
 license = "MIT"
 readme = "README.md"
 # No `authors` on purpose: keeps names/emails out of the published crate.
