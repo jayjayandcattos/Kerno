@@ -1,10 +1,12 @@
 //! Stat collection shared by the terminal app (`kerno`) and the desktop app (`kerno-gui`).
 //! Read-only. Network use: pings to 1.1.1.1. Disk use: one temp battery report, deleted right away.
 
+pub mod alerts;
 pub mod config;
 pub mod power;
 pub mod security;
 
+pub use alerts::{AlertEngine, Category, Level, Notification};
 pub use power::{Battery, BatteryState};
 pub use security::{CheckStatus, SecurityCheck, SecurityReport, Severity};
 
@@ -23,7 +25,7 @@ pub const PING_HOST: &str = "1.1.1.1";
 pub const TOP_APPS: usize = 10;
 const TOP_NET_APPS: usize = 5;
 const PING_HISTORY: usize = 20;
-const MAX_STARTUP_APPS: usize = 8;
+pub(crate) const MAX_STARTUP_APPS: usize = 8;
 const LAUNCHERS: &[(&str, &str)] = &[
     ("steam.exe", "Steam"),
     ("EpicGamesLauncher.exe", "Epic"),
