@@ -40,13 +40,28 @@ fn render(st: &Startup, l: &Live, by_cpu: bool) {
     println!("\n-- Usage --");
     println!("CPU  {}", bar(l.cpu));
     println!("RAM  {}  {:.1} / {:.1} GB", bar(pct(l.ram_used, l.ram_total)), l.ram_used / GB, l.ram_total / GB);
+    if l.commit_limit > 0.0 || l.pagefile_total > 0.0 {
+        println!(
+            "VM   {}  commit {:.1} / {:.1} GB, page file {:.1} / {:.1} GB",
+            bar(pct(l.commit_used, l.commit_limit)),
+            l.commit_used / GB,
+            l.commit_limit / GB,
+            l.pagefile_used / GB,
+            l.pagefile_total / GB
+        );
+    }
     if let Some(g) = &l.gpu {
         println!("GPU  {}  {:.0} / {:.0} MB VRAM  {:.0}C  ({})", bar(g.util), g.mem_used, g.mem_total, g.temp, g.name);
     }
     if let Some(b) = &l.battery {
-        let health = st.battery_health.map_or(String::new(), |h| format!(", health {h:.0}%"));
+        let health = b.health.or(st.battery_health).map_or(String::new(), |h| format!(", health {h:.0}%"));
         let plug = if b.plugged_in { "plugged in" } else { "on battery" };
-        println!("BAT  {}  {plug}{health}", bar_plain(b.percent as f64));
+        let watts = b.watts.map_or(String::new(), |w| format!(", {w:+.0} W"));
+        let cap = match (b.full_wh, b.design_wh) {
+            (Some(f), Some(d)) => format!(", {f:.1} / {d:.1} Wh"),
+            _ => String::new(),
+        };
+        println!("BAT  {}  {plug}{watts}{health}{cap}", bar_plain(b.percent as f64));
     }
 
     println!("\n-- Disks --");
@@ -86,6 +101,16 @@ fn render(st: &Startup, l: &Live, by_cpu: bool) {
     checks(&st.valorant);
     println!("\n-- FPS --");
     checks(&st.fps);
+
+    println!("\n-- Security ({}/100, {}) --", st.security.score, st.security.rating());
+    for c in &st.security.checks {
+        let (mark, color) = match c.status {
+            CheckStatus::Pass => ("[OK]", 32),
+            CheckStatus::Fail => ("[!!]", 31),
+            CheckStatus::Unknown => ("[--]", 33),
+        };
+        println!("\x1b[{color}m{mark}\x1b[0m {:<24} {}", c.name, c.detail);
+    }
 
     println!("\n-- Startup apps ({}) --", st.startup_apps.len());
     println!("{}", st.startup_apps.join(", "));
