@@ -1,6 +1,8 @@
 //! Stat collection shared by the terminal app (`kerno`) and the desktop app (`kerno-gui`).
 //! Read-only. Network use: pings to 1.1.1.1. Disk use: one temp battery report, deleted right away.
 
+pub mod config;
+
 use std::{
     collections::{HashMap, VecDeque},
     process::Command,
