@@ -1,0 +1,208 @@
+//! Custom-painted widgets: rings, sparklines, meters, pills, switches, nav items.
+
+use eframe::egui::{self, Align2, Color32, FontId, Pos2, RichText, Sense, Shape, Stroke, Vec2};
+use std::collections::VecDeque;
+
+use super::theme::Pal;
+
+/// Circular gauge with a rounded arc and centred value.
+#[allow(clippy::too_many_arguments)]
+pub fn ring(ui: &mut egui::Ui, pal: &Pal, size: f32, fraction: f64, color: Color32, value: &str, sub: &str, sub_color: Color32) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
+    let center = rect.center();
+    let stroke_w = (size * 0.085).clamp(6.0, 12.0);
+    let radius = size * 0.5 - stroke_w * 0.5 - 1.0;
+    let painter = ui.painter();
+    painter.circle_stroke(center, radius, Stroke::new(stroke_w, pal.track));
+    let frac = fraction.clamp(0.0, 1.0);
+    if frac > 0.001 {
+        let steps = ((frac * 96.0).ceil() as usize).max(2);
+        let start = -std::f32::consts::FRAC_PI_2;
+        let pts: Vec<Pos2> = (0..=steps)
+            .map(|i| {
+                let a = start + frac as f32 * std::f32::consts::TAU * i as f32 / steps as f32;
+                center + Vec2::angled(a) * radius
+            })
+            .collect();
+        painter.add(Shape::line(pts.clone(), Stroke::new(stroke_w, color)));
+        painter.circle_filled(pts[0], stroke_w * 0.5, color);
+        if let Some(last) = pts.last() {
+            painter.circle_filled(*last, stroke_w * 0.5, color);
+        }
+    }
+    painter.text(
+        center + Vec2::new(0.0, -size * 0.02),
+        Align2::CENTER_CENTER,
+        value,
+        FontId::proportional((size * 0.23).max(13.0)),
+        pal.text,
+    );
+    if !sub.is_empty() {
+        painter.text(
+            center + Vec2::new(0.0, size * 0.17),
+            Align2::CENTER_CENTER,
+            sub,
+            FontId::proportional((size * 0.11).max(11.0)),
+            sub_color,
+        );
+    }
+}
+
+/// Smooth area sparkline for a rolling history. `max` fixes the y-axis top.
+pub fn sparkline(ui: &mut egui::Ui, pal: &Pal, data: &VecDeque<f64>, color: Color32, height: f32, max: Option<f64>) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), height), Sense::hover());
+    let painter = ui.painter();
+    painter.rect_filled(rect, 8.0, pal.card_alt);
+    if data.len() < 2 {
+        painter.text(rect.center(), Align2::CENTER_CENTER, "Collecting…", FontId::proportional(11.0), pal.muted);
+        return;
+    }
+    let top = max.unwrap_or_else(|| data.iter().cloned().fold(0.0f64, f64::max)).max(1e-6);
+    let n = data.len();
+    let inner = rect.shrink2(egui::vec2(4.0, 6.0));
+    let pts: Vec<Pos2> = data
+        .iter()
+        .enumerate()
+        .map(|(i, v)| {
+            let x = inner.left() + inner.width() * (i as f32 / (n - 1) as f32);
+            let y = inner.bottom() - inner.height() * ((*v / top).clamp(0.0, 1.0) as f32);
+            Pos2::new(x, y)
+        })
+        .collect();
+    let fill = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 40);
+    let clear = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 0);
+    let mut mesh = egui::Mesh::default();
+    for p in &pts {
+        mesh.colored_vertex(*p, fill);
+        mesh.colored_vertex(Pos2::new(p.x, inner.bottom()), clear);
+    }
+    for i in 0..(n - 1) as u32 {
+        let a = i * 2;
+        mesh.add_triangle(a, a + 1, a + 2);
+        mesh.add_triangle(a + 1, a + 3, a + 2);
+    }
+    painter.add(Shape::mesh(mesh));
+    painter.add(Shape::line(pts, Stroke::new(2.0, color)));
+}
+
+/// Thin rounded bar; returns nothing, paints inside the allocated row.
+pub fn bar(ui: &mut egui::Ui, pal: &Pal, frac: f64, color: Color32) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 5.0), Sense::hover());
+    let painter = ui.painter();
+    painter.rect_filled(rect, 2.5, pal.track);
+    let f = frac.clamp(0.0, 1.0) as f32;
+    if f > 0.0 {
+        let mut fill = rect;
+        fill.set_width((rect.width() * f).max(3.0));
+        painter.rect_filled(fill, 2.5, color);
+    }
+}
+
+/// Label + value row with a bar underneath and optional detail line.
+pub fn meter(ui: &mut egui::Ui, pal: &Pal, label: &str, frac: f64, color: Color32, value: &str, detail: &str) {
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(label).strong());
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.label(RichText::new(value).monospace().strong());
+        });
+    });
+    bar(ui, pal, frac, color);
+    if !detail.is_empty() {
+        ui.label(RichText::new(detail).small().color(pal.muted));
+    }
+    ui.add_space(4.0);
+}
+
+/// Muted tile for at-a-glance numbers.
+pub fn stat_tile(ui: &mut egui::Ui, pal: &Pal, label: &str, value: &str, sub: &str, color: Option<Color32>, frac: Option<f64>) {
+    egui::Frame::new().fill(pal.card_alt).corner_radius(12).inner_margin(egui::Margin::same(12)).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.label(RichText::new(label).small().color(pal.muted));
+        let mut rt = RichText::new(value).size(21.0).strong();
+        if let Some(c) = color {
+            rt = rt.color(c);
+        }
+        ui.label(rt);
+        if let Some(f) = frac {
+            bar(ui, pal, f, color.unwrap_or(pal.accent));
+        }
+        if !sub.is_empty() {
+            ui.label(RichText::new(sub).small().color(pal.muted));
+        }
+    });
+}
+
+/// Pill-shaped button (segmented-control style). Returns the response.
+pub fn pill(ui: &mut egui::Ui, pal: &Pal, text: &str, selected: bool) -> egui::Response {
+    let text_color = if selected { Color32::WHITE } else { pal.text };
+    let galley = ui.painter().layout_no_wrap(text.to_string(), FontId::proportional(12.5), text_color);
+    let size = egui::vec2(galley.size().x + 22.0, 27.0);
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    let fill = if selected {
+        pal.accent
+    } else if resp.hovered() {
+        pal.border
+    } else {
+        pal.card_alt
+    };
+    let painter = ui.painter();
+    painter.rect_filled(rect, 13.5, fill);
+    painter.galley(egui::pos2(rect.center().x - galley.size().x / 2.0, rect.center().y - galley.size().y / 2.0), galley, text_color);
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// iOS-style switch. Click toggles `on` and returns the response (check `.changed()`).
+pub fn switch(ui: &mut egui::Ui, pal: &Pal, on: &mut bool) -> egui::Response {
+    let (rect, mut resp) = ui.allocate_exact_size(egui::vec2(42.0, 24.0), Sense::click());
+    if resp.clicked() {
+        *on = !*on;
+        resp.mark_changed();
+    }
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let t = ui.ctx().animate_bool(resp.id, *on);
+    let track = if *on { pal.accent } else { pal.track };
+    let painter = ui.painter();
+    painter.rect_filled(rect, 12.0, track);
+    let r = 10.0;
+    let x = egui::lerp((rect.left() + r + 2.0)..=(rect.right() - r - 2.0), t);
+    painter.circle_filled(egui::pos2(x, rect.center().y), r, Color32::WHITE);
+    resp
+}
+
+/// Small tinted label, e.g. "OK", "Fix", "High".
+pub fn pill_label(ui: &mut egui::Ui, text: &str, color: Color32) {
+    let galley = ui.painter().layout_no_wrap(text.to_string(), FontId::proportional(11.5), color);
+    let size = egui::vec2(galley.size().x + 16.0, 21.0);
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let bg = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 34);
+    let painter = ui.painter();
+    painter.rect_filled(rect, 10.5, bg);
+    painter.galley(egui::pos2(rect.center().x - galley.size().x / 2.0, rect.center().y - galley.size().y / 2.0), galley, color);
+}
+
+/// Sidebar row. Returns true when clicked.
+pub fn nav_item(ui: &mut egui::Ui, pal: &Pal, label: &str, active: bool, badge: usize) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 34.0), Sense::click());
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let painter = ui.painter();
+    if active {
+        painter.rect_filled(rect, 10.0, pal.accent_soft);
+    } else if resp.hovered() {
+        painter.rect_filled(rect, 10.0, pal.card_alt);
+    }
+    let color = if active { pal.accent } else { pal.text };
+    painter.text(egui::pos2(rect.left() + 12.0, rect.center().y), Align2::LEFT_CENTER, label, FontId::proportional(14.0), color);
+    if badge > 0 {
+        let center = egui::pos2(rect.right() - 16.0, rect.center().y);
+        painter.circle_filled(center, 9.0, pal.bad);
+        painter.text(center, Align2::CENTER_CENTER, badge.min(99).to_string(), FontId::proportional(11.0), Color32::WHITE);
+    }
+    resp.clicked()
+}
+
+pub fn divider(ui: &mut egui::Ui, pal: &Pal) {
+    ui.add_space(3.0);
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), Sense::hover());
+    ui.painter().rect_filled(rect, 0.0, pal.border);
+    ui.add_space(3.0);
+}
