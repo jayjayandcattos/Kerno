@@ -3,8 +3,10 @@
 
 pub mod config;
 pub mod power;
+pub mod security;
 
 pub use power::{Battery, BatteryState};
+pub use security::{CheckStatus, SecurityCheck, SecurityReport, Severity};
 
 use power::BatteryMonitor;
 use std::{
@@ -48,6 +50,8 @@ pub struct Startup {
     pub crashes: usize,
     pub bad_devices: Vec<String>,
     pub reboot_pending: bool,
+    /// Security posture checks and 0–100 score.
+    pub security: SecurityReport,
 }
 
 pub struct Gpu {
@@ -201,7 +205,7 @@ pub fn startup() -> Startup {
         "reg",
         &["query", r"HKLM\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}", "/s", "/v", "DriverDesc"],
     ));
-    Startup {
+    let mut st = Startup {
         specs: vec![
             ("OS", System::long_os_version().unwrap_or_default()),
             ("CPU", format!("{cpu} ({cores} cores / {} threads)", sys.cpus().len())),
@@ -222,7 +226,10 @@ pub fn startup() -> Startup {
         bad_devices: parse_field(&sys_tool("pnputil", &["/enum-devices", "/problem"]), "Device Description:"),
         reboot_pending: sys_tool("reg", &["query", r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired"])
             .contains("RebootRequired"),
-    }
+        security: SecurityReport::default(),
+    };
+    st.security = security::collect(&st);
+    st
 }
 
 /// Everything worth fixing, in plain words. Empty = all good.
@@ -288,6 +295,9 @@ pub fn problems(st: &Startup, l: &Live) -> Vec<String> {
     }
     if st.reboot_pending {
         p.push("Windows Update is waiting for a restart: restart when you can".into());
+    }
+    for c in st.security.failed() {
+        p.push(format!("Security: {}: {}", c.name, c.fix));
     }
     p
 }
@@ -529,7 +539,7 @@ fn vanguard_state(out: &str) -> (bool, &'static str) {
 }
 
 /// `    Name    REG_SZ    data` lines from `reg query` -> (name, type, data).
-fn reg_entries(out: &str) -> Vec<(String, String, String)> {
+pub(crate) fn reg_entries(out: &str) -> Vec<(String, String, String)> {
     out.lines()
         .filter(|l| l.starts_with("    "))
         .filter_map(|l| {
@@ -540,7 +550,7 @@ fn reg_entries(out: &str) -> Vec<(String, String, String)> {
         .collect()
 }
 
-fn reg_dword(out: &str, name: &str) -> Option<u32> {
+pub(crate) fn reg_dword(out: &str, name: &str) -> Option<u32> {
     let (_, _, data) = reg_entries(out).into_iter().find(|e| e.0 == name)?;
     u32::from_str_radix(data.trim_start_matches("0x"), 16).ok()
 }
