@@ -2,7 +2,11 @@
 //! Read-only. Network use: pings to 1.1.1.1. Disk use: one temp battery report, deleted right away.
 
 pub mod config;
+pub mod power;
 
+pub use power::{Battery, BatteryState};
+
+use power::BatteryMonitor;
 use std::{
     collections::{HashMap, VecDeque},
     process::Command,
@@ -60,12 +64,6 @@ pub struct DiskInfo {
     pub total: f64,
 }
 
-pub struct Battery {
-    pub percent: u8,
-    pub plugged_in: bool,
-    pub saver: bool,
-}
-
 pub struct Ping {
     pub last: Option<u32>,
     pub avg: Option<f64>,
@@ -96,6 +94,15 @@ pub struct Live {
     pub launchers: Vec<&'static str>,
     pub uptime: u64,
     pub battery: Option<Battery>,
+    /// Page file in use / total, bytes.
+    pub pagefile_used: f64,
+    pub pagefile_total: f64,
+    /// System-wide commit charge: used / limit / peak since boot, bytes.
+    pub commit_used: f64,
+    pub commit_limit: f64,
+    pub commit_peak: f64,
+    /// Standby/system cache, bytes.
+    pub cache: f64,
 }
 
 impl Live {
@@ -115,6 +122,7 @@ pub struct Monitor {
     nets: Networks,
     last: Instant,
     pings: VecDeque<Option<u32>>,
+    bat: BatteryMonitor,
 }
 
 impl Default for Monitor {
@@ -125,7 +133,13 @@ impl Default for Monitor {
 
 impl Monitor {
     pub fn new() -> Self {
-        Self { sys: System::new_all(), nets: Networks::new_with_refreshed_list(), last: Instant::now(), pings: VecDeque::new() }
+        Self {
+            sys: System::new_all(),
+            nets: Networks::new_with_refreshed_list(),
+            last: Instant::now(),
+            pings: VecDeque::new(),
+            bat: BatteryMonitor::new(),
+        }
     }
 
     /// Takes a fresh reading. Call about once a second. `pings` > 1 gives jitter/loss on a one-shot run.
@@ -145,6 +159,7 @@ impl Monitor {
 
         let sys = &self.sys;
         let (down, up) = self.nets.values().fold((0u64, 0u64), |(d, u), n| (d + n.received(), u + n.transmitted()));
+        let vm = virtual_memory(sys);
         Live {
             cpu: sys.global_cpu_usage() as f64,
             ram_used: sys.used_memory() as f64,
@@ -166,7 +181,13 @@ impl Monitor {
             apps: group_apps(sys),
             launchers: running_launchers(sys),
             uptime: System::uptime(),
-            battery: battery_now(),
+            battery: self.bat.sample(),
+            pagefile_used: vm.pagefile_used,
+            pagefile_total: vm.pagefile_total,
+            commit_used: vm.commit_used,
+            commit_limit: vm.commit_limit,
+            commit_peak: vm.commit_peak,
+            cache: vm.cache,
         }
     }
 }
@@ -339,27 +360,56 @@ fn nvidia_gpu() -> Option<Gpu> {
 
 #[repr(C)]
 #[derive(Default)]
-struct SystemPowerStatus {
-    ac_line_status: u8,
-    battery_flag: u8,
-    battery_life_percent: u8,
-    system_status_flag: u8,
-    battery_life_time: u32,
-    battery_full_life_time: u32,
+struct PerformanceInfo {
+    cb: u32,
+    commit_total: usize,
+    commit_limit: usize,
+    commit_peak: usize,
+    physical_total: usize,
+    physical_available: usize,
+    system_cache: usize,
+    kernel_total: usize,
+    kernel_paged: usize,
+    kernel_nonpaged: usize,
+    page_size: usize,
+    handle_count: u32,
+    process_count: u32,
+    thread_count: u32,
 }
 
 #[link(name = "kernel32")]
 extern "system" {
-    fn GetSystemPowerStatus(status: *mut SystemPowerStatus) -> i32;
+    fn K32GetPerformanceInfo(info: *mut PerformanceInfo, size: u32) -> i32;
 }
 
-fn battery_now() -> Option<Battery> {
-    let mut s = SystemPowerStatus::default();
-    // SAFETY: plain Win32 call that fills a caller-owned struct with the documented layout.
-    if unsafe { GetSystemPowerStatus(&mut s) } == 0 || s.battery_flag & 128 != 0 || s.battery_life_percent > 100 {
-        return None; // 128 = no battery (desktop PC), >100 = unknown
+struct VirtualMemory {
+    pagefile_used: f64,
+    pagefile_total: f64,
+    commit_used: f64,
+    commit_limit: f64,
+    commit_peak: f64,
+    cache: f64,
+}
+
+fn virtual_memory(sys: &System) -> VirtualMemory {
+    let mut vm = VirtualMemory {
+        pagefile_used: sys.used_swap() as f64,
+        pagefile_total: sys.total_swap() as f64,
+        commit_used: 0.0,
+        commit_limit: 0.0,
+        commit_peak: 0.0,
+        cache: 0.0,
+    };
+    let mut p = PerformanceInfo { cb: std::mem::size_of::<PerformanceInfo>() as u32, ..Default::default() };
+    // SAFETY: fills a caller-owned PERFORMANCE_INFORMATION struct; cb is set to its size as required.
+    if unsafe { K32GetPerformanceInfo(&mut p, p.cb) } != 0 {
+        let page = p.page_size.max(1) as f64;
+        vm.commit_used = p.commit_total as f64 * page;
+        vm.commit_limit = p.commit_limit as f64 * page;
+        vm.commit_peak = p.commit_peak as f64 * page;
+        vm.cache = p.system_cache as f64 * page;
     }
-    Some(Battery { percent: s.battery_life_percent, plugged_in: s.ac_line_status == 1, saver: s.system_status_flag & 1 != 0 })
+    vm
 }
 
 fn battery_health() -> Option<f64> {
