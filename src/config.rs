@@ -6,59 +6,39 @@
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum ThemeMode {
+    #[default]
     Auto,
     Light,
     Dark,
 }
 
-impl Default for ThemeMode {
-    fn default() -> Self {
-        Self::Auto
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum Density {
+    #[default]
     Comfortable,
     Compact,
 }
 
-impl Default for Density {
-    fn default() -> Self {
-        Self::Comfortable
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum TempUnit {
+    #[default]
     Celsius,
     Fahrenheit,
 }
 
-impl Default for TempUnit {
-    fn default() -> Self {
-        Self::Celsius
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum SpeedUnit {
     /// MB/s, KB/s
+    #[default]
     Bytes,
     /// Mb/s, Kb/s
     Bits,
-}
-
-impl Default for SpeedUnit {
-    fn default() -> Self {
-        Self::Bytes
-    }
 }
 
 /// One-click looks + behaviour bundles.

@@ -72,7 +72,7 @@ impl SecurityReport {
 
     pub fn failed(&self) -> Vec<&SecurityCheck> {
         let mut v: Vec<&SecurityCheck> = self.checks.iter().filter(|c| c.status == CheckStatus::Fail).collect();
-        v.sort_by(|a, b| b.severity.cmp(&a.severity));
+        v.sort_by_key(|c| std::cmp::Reverse(c.severity));
         v
     }
 

@@ -495,7 +495,7 @@ impl AlertEngine {
     }
 
     fn sort_active(&mut self) {
-        self.active.sort_by(|a, b| b.level.rank().cmp(&a.level.rank()));
+        self.active.sort_by_key(|n| std::cmp::Reverse(n.level.rank()));
     }
 }
 
@@ -577,9 +577,7 @@ mod tests {
     }
 
     fn engine() -> AlertEngine {
-        let mut r = AlertRules::default();
-        r.debounce_secs = 5;
-        r.cooldown_secs = 60;
+        let r = AlertRules { debounce_secs: 5, cooldown_secs: 60, ..Default::default() };
         AlertEngine::new(r, NotificationPrefs::default())
     }
 
@@ -656,10 +654,8 @@ mod tests {
 
     #[test]
     fn muted_category_and_disabled_are_silent() {
-        let mut r = AlertRules::default();
-        r.debounce_secs = 0;
-        let mut prefs = NotificationPrefs::default();
-        prefs.muted_categories.push("Network".into());
+        let r = AlertRules { debounce_secs: 0, ..Default::default() };
+        let prefs = NotificationPrefs { muted_categories: vec!["Network".into()], ..Default::default() };
         let mut e = AlertEngine::new(r, prefs);
         let mut l = live();
         l.ping.last = None;
@@ -667,8 +663,7 @@ mod tests {
         e.evaluate_live(&l, Instant::now());
         assert!(e.active().is_empty(), "Network is muted");
 
-        let mut prefs = NotificationPrefs::default();
-        prefs.enabled = false;
+        let prefs = NotificationPrefs { enabled: false, ..Default::default() };
         let mut e = AlertEngine::new(AlertRules { debounce_secs: 0, ..Default::default() }, prefs);
         e.evaluate_live(&l, Instant::now());
         assert!(e.active().is_empty());
@@ -676,8 +671,7 @@ mod tests {
 
     #[test]
     fn snooze_hides_banner_not_active() {
-        let mut r = AlertRules::default();
-        r.debounce_secs = 0;
+        let r = AlertRules { debounce_secs: 0, ..Default::default() };
         let mut e = AlertEngine::new(r, NotificationPrefs::default());
         let mut l = live();
         l.cpu = 99.0;
@@ -718,8 +712,7 @@ mod tests {
 
     #[test]
     fn quiet_hours_hide_banners() {
-        let mut r = AlertRules::default();
-        r.debounce_secs = 0;
+        let r = AlertRules { debounce_secs: 0, ..Default::default() };
         let prefs = NotificationPrefs { quiet_hours: true, quiet_start: 0, quiet_end: 24, ..Default::default() };
         let mut e = AlertEngine::new(r, prefs);
         let mut l = live();

@@ -3,7 +3,7 @@
 use eframe::egui::{self, Color32, RichText};
 use kerno::config::{Config, Density, Preset, SpeedUnit, TempUnit, ThemeMode, ACCENTS, PAGES};
 use kerno::*;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use super::theme::{self, Pal};
 use super::widgets;
@@ -964,7 +964,8 @@ pub fn notifications(ui: &mut egui::Ui, pal: &Pal, cfg: &Config, engine: &mut Al
         return;
     }
 
-    let items: Vec<(String, Level, Category, String, String, String, std::time::SystemTime, bool)> = engine
+    type NoticeRow = (String, Level, Category, String, String, String, std::time::SystemTime, bool);
+    let items: Vec<NoticeRow> = engine
         .active()
         .iter()
         .map(|n| (n.id.clone(), n.level, n.category, n.title.clone(), n.body.clone(), n.fix.clone(), n.raised, engine.is_snoozed(&n.id, now)))
@@ -1009,7 +1010,6 @@ pub fn notifications(ui: &mut egui::Ui, pal: &Pal, cfg: &Config, engine: &mut Al
             engine.dismiss(&id);
         }
     }
-    let _ = Duration::from_secs(0);
 }
 
 // ---------------------------------------------------------------- Settings
