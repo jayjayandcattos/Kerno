@@ -2,8 +2,10 @@
 //! Read-only. Network use: pings to 1.1.1.1. Disk use: one temp battery report, deleted right away.
 
 pub mod alerts;
+pub mod cleanup;
 pub mod config;
 pub mod power;
+pub mod roblox;
 pub mod security;
 
 pub use alerts::{AlertEngine, Category, Level, Notification};
@@ -54,6 +56,41 @@ pub struct Startup {
     pub reboot_pending: bool,
     /// Security posture checks and 0–100 score.
     pub security: SecurityReport,
+    pub ram: RamHealth,
+    pub roblox: roblox::Roblox,
+}
+
+/// One installed memory module.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RamStick {
+    pub gb: f64,
+    /// Running speed in MT/s (0 = unknown).
+    pub speed: u32,
+    pub maker: String,
+}
+
+#[derive(Default)]
+pub struct RamHealth {
+    pub sticks: Vec<RamStick>,
+    /// Last Windows Memory Diagnostic: `Some(true)` = no errors, `Some(false)` = errors, `None` = never run.
+    pub diag_ok: Option<bool>,
+    pub diag_date: Option<String>,
+    /// Mem Reduct's exe, if installed.
+    pub memreduct: Option<std::path::PathBuf>,
+}
+
+impl RamHealth {
+    /// Hardware advice in plain words, or `None` when nothing stands out.
+    pub fn advice(&self) -> Option<String> {
+        match self.sticks.as_slice() {
+            [] => None,
+            [_] => Some("One memory stick means single-channel RAM: a matching second stick can noticeably raise FPS".into()),
+            s if s.iter().any(|x| x.speed != s[0].speed) => {
+                Some(format!("Sticks run at different speeds, so all run at the slowest ({} MT/s)", s.iter().map(|x| x.speed).min().unwrap_or(0)))
+            }
+            _ => None,
+        }
+    }
 }
 
 pub struct Gpu {
@@ -109,6 +146,8 @@ pub struct Live {
     pub commit_peak: f64,
     /// Standby/system cache, bytes.
     pub cache: f64,
+    /// Running Roblox player windows.
+    pub roblox_procs: usize,
 }
 
 impl Live {
@@ -194,6 +233,7 @@ impl Monitor {
             commit_limit: vm.commit_limit,
             commit_peak: vm.commit_peak,
             cache: vm.cache,
+            roblox_procs: sys.processes().values().filter(|p| p.name().eq_ignore_ascii_case(roblox::PLAYER_EXE)).count(),
         }
     }
 }
@@ -229,9 +269,87 @@ pub fn startup() -> Startup {
         reboot_pending: sys_tool("reg", &["query", r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired"])
             .contains("RebootRequired"),
         security: SecurityReport::default(),
+        ram: ram_health(),
+        roblox: roblox::Roblox::default(),
     };
+    st.roblox = roblox::detect(&st.startup_apps);
     st.security = security::collect(&st);
     st
+}
+
+fn ram_health() -> RamHealth {
+    let sticks = parse_ram_sticks(&sys_tool(
+        r"WindowsPowerShell\v1.0\powershell",
+        &[
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "Get-CimInstance Win32_PhysicalMemory | ForEach-Object { \"$($_.Capacity)|$($_.ConfiguredClockSpeed)|$($_.Manufacturer)\" }",
+        ],
+    ));
+    let diag = sys_tool(
+        "wevtutil",
+        &["qe", "System", "/q:*[System[Provider[@Name='Microsoft-Windows-MemoryDiagnostics-Results']]]", "/c:1", "/rd:true", "/f:text"],
+    );
+    let (diag_ok, diag_date) = parse_memory_diag(&diag);
+    RamHealth { sticks, diag_ok, diag_date, memreduct: memreduct_path() }
+}
+
+/// `8589934592|3200|SK Hynix` lines from the Win32_PhysicalMemory query.
+fn parse_ram_sticks(out: &str) -> Vec<RamStick> {
+    out.lines()
+        .filter_map(|l| {
+            let mut f = l.trim().splitn(3, '|');
+            let bytes: f64 = f.next()?.parse().ok()?;
+            let speed = f.next()?.parse().unwrap_or(0);
+            Some(RamStick { gb: bytes / GB, speed, maker: f.next().unwrap_or("").trim().to_string() })
+        })
+        .collect()
+}
+
+/// Latest Windows Memory Diagnostic result from its event text.
+fn parse_memory_diag(out: &str) -> (Option<bool>, Option<String>) {
+    if !out.contains("Event[") {
+        return (None, None);
+    }
+    let date = parse_field(out, "Date:").into_iter().next().map(|d| d.chars().take(10).collect());
+    // Event 1201 = no errors, 1202 = hardware errors found.
+    let ok = !(out.contains("Event ID: 1202") || out.contains("detected hardware errors"));
+    (Some(ok), date)
+}
+
+/// Opens a file, program or URL the way Explorer would. Programs that need admin show the UAC prompt.
+pub fn shell_open(target: &str) -> bool {
+    #[link(name = "shell32")]
+    extern "system" {
+        fn ShellExecuteW(hwnd: isize, op: *const u16, file: *const u16, params: *const u16, dir: *const u16, show: i32) -> isize;
+    }
+    let wide = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
+    let (op, file) = (wide("open"), wide(target));
+    const SW_SHOWNORMAL: i32 = 1;
+    // SAFETY: null-terminated UTF-16 strings that outlive the call; return > 32 means success.
+    unsafe { ShellExecuteW(0, op.as_ptr(), file.as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL) > 32 }
+}
+
+pub const MEMREDUCT_URL: &str = "https://github.com/henrypp/memreduct/releases";
+
+/// Mem Reduct's exe, if installed (default folders, then its uninstall entry).
+pub fn memreduct_path() -> Option<std::path::PathBuf> {
+    let mut dirs: Vec<std::path::PathBuf> = ["ProgramFiles", "ProgramFiles(x86)"]
+        .iter()
+        .filter_map(std::env::var_os)
+        .map(|p| std::path::PathBuf::from(p).join("Mem Reduct"))
+        .collect();
+    let reg = sys_tool("reg", &["query", r"HKLM\Software\Microsoft\Windows\CurrentVersion\Uninstall\memreduct", "/v", "InstallLocation"]);
+    if let Some((_, _, loc)) = reg_entries(&reg).into_iter().find(|e| e.0 == "InstallLocation") {
+        dirs.push(loc.trim_matches('"').into());
+    }
+    dirs.into_iter().map(|d| d.join("memreduct.exe")).find(|p| p.is_file())
+}
+
+/// Windows Memory Diagnostic (asks to restart and tests RAM before Windows loads).
+pub fn memory_test_path() -> String {
+    format!(r"{}\System32\mdsched.exe", std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into()))
 }
 
 /// Everything worth fixing, in plain words. Empty = all good.
@@ -634,6 +752,24 @@ fn decode_text(b: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ram_health_parsing_and_advice() {
+        let out = "8589934592|3200|SK Hynix\r\n8589934592|3200|Apacer Technology\r\n\r\ngarbage\r\n";
+        let s = parse_ram_sticks(out);
+        assert_eq!(s.len(), 2);
+        assert_eq!((s[0].gb, s[0].speed, s[1].maker.as_str()), (8.0, 3200, "Apacer Technology"));
+        assert_eq!(RamHealth { sticks: s.clone(), ..Default::default() }.advice(), None);
+        assert!(RamHealth { sticks: vec![s[0].clone()], ..Default::default() }.advice().unwrap().contains("single-channel"));
+        let mixed = vec![s[0].clone(), RamStick { speed: 2666, ..s[1].clone() }];
+        assert!(RamHealth { sticks: mixed, ..Default::default() }.advice().unwrap().contains("2666"));
+
+        assert_eq!(parse_memory_diag(""), (None, None));
+        let ok = "Event[0]\r\n  Date: 2026-11-02T10:00:00.000\r\n  Event ID: 1201\r\n  Description: The Windows Memory Diagnostic tested the computer's memory and detected no errors";
+        assert_eq!(parse_memory_diag(ok), (Some(true), Some("2026-11-02".into())));
+        let bad = "Event[0]\r\n  Date: 2026-11-02T10:00:00.000\r\n  Event ID: 1202\r\n";
+        assert_eq!(parse_memory_diag(bad).0, Some(false));
+    }
 
     #[test]
     fn parses_checks() {

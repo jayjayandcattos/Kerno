@@ -551,6 +551,7 @@ mod tests {
             commit_limit: 0.0,
             commit_peak: 0.0,
             cache: 0.0,
+            roblox_procs: 0,
         }
     }
 
@@ -697,6 +698,8 @@ mod tests {
             bad_devices: vec![],
             reboot_pending: false,
             security: crate::SecurityReport::default(),
+            ram: Default::default(),
+            roblox: Default::default(),
         };
         e.evaluate_startup(&st);
         let n = e.active().len();
