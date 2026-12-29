@@ -113,10 +113,15 @@ pub fn meter(ui: &mut egui::Ui, pal: &Pal, label: &str, frac: f64, color: Color3
     ui.add_space(4.0);
 }
 
-/// Muted tile for at-a-glance numbers.
+/// Tile for at-a-glance numbers. Fixed minimum height so a row of tiles lines up.
 pub fn stat_tile(ui: &mut egui::Ui, pal: &Pal, label: &str, value: &str, sub: &str, color: Option<Color32>, frac: Option<f64>) {
-    egui::Frame::new().fill(pal.card_alt).corner_radius(12).inner_margin(egui::Margin::same(12)).show(ui, |ui| {
+    super::theme::entrance(ui, |ui| stat_tile_inner(ui, pal, label, value, sub, color, frac));
+}
+
+fn stat_tile_inner(ui: &mut egui::Ui, pal: &Pal, label: &str, value: &str, sub: &str, color: Option<Color32>, frac: Option<f64>) {
+    egui::Frame::new().fill(pal.card).stroke(Stroke::new(1.0, pal.border)).corner_radius(14).inner_margin(egui::Margin::same(14)).show(ui, |ui| {
         ui.set_width(ui.available_width());
+        ui.set_min_height(84.0);
         ui.label(RichText::new(label).small().color(pal.muted));
         let mut rt = RichText::new(value).size(21.0).strong();
         if let Some(c) = color {
@@ -198,6 +203,74 @@ pub fn nav_item(ui: &mut egui::Ui, pal: &Pal, label: &str, active: bool, badge: 
         painter.text(center, Align2::CENTER_CENTER, badge.min(99).to_string(), FontId::proportional(11.0), Color32::WHITE);
     }
     resp.clicked()
+}
+
+/// Square icon button with hover fill, tooltip and an accessible name. Returns the response.
+pub fn icon_button(ui: &mut egui::Ui, pal: &Pal, name: &str, selected: bool, draw: impl FnOnce(&egui::Painter, egui::Rect, Color32)) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(36.0, 36.0), Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
+    let painter = ui.painter();
+    if selected {
+        painter.rect_filled(rect, 10.0, pal.accent_soft);
+    } else if resp.hovered() {
+        painter.rect_filled(rect, 10.0, pal.card_alt);
+    }
+    if resp.has_focus() {
+        painter.rect_stroke(rect, 10.0, Stroke::new(2.0, pal.accent), egui::StrokeKind::Inside);
+    }
+    draw(painter, rect.shrink(8.0), if selected { pal.accent } else { pal.text });
+    resp.on_hover_text(name).on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// Outline bell (notification centre icon).
+pub fn paint_bell(p: &egui::Painter, r: egui::Rect, color: Color32) {
+    let s = r.width();
+    let stroke = Stroke::new((s * 0.085).max(1.4), color);
+    let c = egui::pos2(r.center().x, r.top() + s * 0.42);
+    let rad = s * 0.27;
+    let rim = r.top() + s * 0.76;
+    let mut pts: Vec<Pos2> = (0..=16).map(|i| c + Vec2::angled(std::f32::consts::PI * (1.0 + i as f32 / 16.0)) * rad).collect();
+    pts.push(egui::pos2(c.x + rad, rim - s * 0.1));
+    pts.push(egui::pos2(c.x + rad * 1.42, rim));
+    pts.push(egui::pos2(c.x - rad * 1.42, rim));
+    pts.push(egui::pos2(c.x - rad, rim - s * 0.1));
+    p.add(Shape::closed_line(pts, stroke));
+    // Clapper and the small knob on top.
+    let clap: Vec<Pos2> = (0..=8).map(|i| egui::pos2(c.x, rim + s * 0.02) + Vec2::angled(std::f32::consts::PI * i as f32 / 8.0) * (s * 0.11)).collect();
+    p.add(Shape::line(clap, stroke));
+    p.line_segment([egui::pos2(c.x, c.y - rad), egui::pos2(c.x, c.y - rad - s * 0.07)], stroke);
+}
+
+/// Outline gear (settings icon): 8 teeth around a hub.
+pub fn paint_gear(p: &egui::Painter, r: egui::Rect, color: Color32) {
+    let s = r.width();
+    let stroke = Stroke::new((s * 0.08).max(1.3), color);
+    let c = r.center();
+    let (outer, inner) = (s * 0.46, s * 0.34);
+    let tooth = std::f32::consts::TAU / 8.0;
+    let mut pts = Vec::with_capacity(32);
+    for i in 0..8 {
+        let a = i as f32 * tooth;
+        for (da, rad) in [(-0.30, inner), (-0.17, outer), (0.17, outer), (0.30, inner)] {
+            pts.push(c + Vec2::angled(a + da * tooth * 1.4) * rad);
+        }
+    }
+    p.add(Shape::closed_line(pts, stroke));
+    p.circle_stroke(c, s * 0.14, stroke);
+}
+
+/// Red count badge at the top-right corner of an icon button (like the Windows notification bell).
+pub fn badge(p: &egui::Painter, pal: &Pal, button: egui::Rect, count: usize) {
+    if count == 0 {
+        return;
+    }
+    let text = if count > 99 { "99+".to_string() } else { count.to_string() };
+    let galley = p.layout_no_wrap(text, FontId::proportional(10.5), Color32::WHITE);
+    let w = (galley.size().x + 8.0).max(17.0);
+    let rect = egui::Rect::from_center_size(egui::pos2(button.right() - 7.0, button.top() + 8.0), egui::vec2(w, 17.0));
+    p.rect_filled(rect.expand(1.5), 10.0, pal.sidebar); // ring separating badge from the icon
+    p.rect_filled(rect, 8.5, pal.bad);
+    p.galley(rect.center() - galley.size() / 2.0, galley, Color32::WHITE);
 }
 
 pub fn divider(ui: &mut egui::Ui, pal: &Pal) {

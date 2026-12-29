@@ -3,8 +3,64 @@
 //! Theme-aware: every colour comes from a [`Pal`] built for the current
 //! light/dark mode and the accent chosen in settings.
 
-use eframe::egui::{self, Color32, FontId, RichText, Stroke, TextStyle};
+use eframe::egui::{self, emath::TSTransform, Color32, FontId, RichText, Stroke, TextStyle};
 use kerno::config::{Config, Density, ACCENTS, DEFAULT_ACCENT};
+use std::cell::Cell;
+
+// ---------------------------------------------------------------- Motion
+
+thread_local! {
+    /// (seconds since the page appeared, cards drawn so far this frame, motion allowed)
+    static ANIM: Cell<(f32, u32, bool)> = const { Cell::new((10.0, 0, false)) };
+}
+
+/// How long one card takes to settle, and the delay between consecutive cards.
+const CARD_SECS: f32 = 0.42;
+const STAGGER_SECS: f32 = 0.055;
+
+/// Call once per frame before drawing the page.
+pub fn anim_frame(page_age: f32, motion: bool) {
+    ANIM.set((page_age, 0, motion));
+}
+
+/// True while any entrance is still playing, so the caller keeps repainting.
+pub fn animating() -> bool {
+    let (age, n, on) = ANIM.get();
+    on && age < CARD_SECS + STAGGER_SECS * n.min(10) as f32
+}
+
+/// Ease-out cubic: fast start, gentle landing (like macOS sheet and window motion).
+pub fn ease_out(t: f32) -> f32 {
+    1.0 - (1.0 - t.clamp(0.0, 1.0)).powi(3)
+}
+
+/// Fade-up entrance for the next block on the page, staggered by draw order.
+pub fn entrance<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let (age, n, on) = ANIM.get();
+    ANIM.set((age, n + 1, on));
+    let t = if on { ease_out((age - n.min(10) as f32 * STAGGER_SECS) / CARD_SECS) } else { 1.0 };
+    if t >= 1.0 {
+        return add(ui);
+    }
+    ui.with_visual_transform(TSTransform::from_translation(egui::vec2(0.0, (1.0 - t) * 16.0)), |ui| {
+        ui.multiply_opacity(t);
+        add(ui)
+    })
+    .inner
+}
+
+/// Respects Windows' "Animation effects" setting (off = no entrance motion).
+pub fn motion_allowed() -> bool {
+    #[link(name = "user32")]
+    extern "system" {
+        fn SystemParametersInfoW(action: u32, param: u32, pv: *mut std::ffi::c_void, win_ini: u32) -> i32;
+    }
+    const SPI_GETCLIENTAREAANIMATION: u32 = 0x1042;
+    let mut on: i32 = 1;
+    // SAFETY: documented query that writes one BOOL into `on`.
+    let ok = unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, (&mut on as *mut i32).cast(), 0) };
+    ok == 0 || on != 0
+}
 
 pub struct Pal {
     pub bg: Color32,
@@ -144,28 +200,41 @@ pub fn card_margin(compact: bool) -> i8 {
 
 /// Rounded surface card, full available width.
 pub fn card(ui: &mut egui::Ui, pal: &Pal, compact: bool, add: impl FnOnce(&mut egui::Ui)) {
-    egui::Frame::new()
-        .fill(pal.card)
-        .stroke(Stroke::new(1.0, pal.border))
-        .corner_radius(card_radius(compact))
-        .inner_margin(card_margin(compact))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            add(ui);
-        });
+    card_min(ui, pal, compact, 0.0, add);
 }
 
-/// Card with a tinted accent border, used for hero/status cards.
-pub fn accent_card(ui: &mut egui::Ui, pal: &Pal, compact: bool, border: Color32, add: impl FnOnce(&mut egui::Ui)) {
-    egui::Frame::new()
-        .fill(pal.card)
-        .stroke(Stroke::new(1.5, border))
-        .corner_radius(card_radius(compact))
-        .inner_margin(card_margin(compact))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            add(ui);
-        });
+/// Card whose content area is at least `min_h` tall, so cards in one row line up.
+pub fn card_min(ui: &mut egui::Ui, pal: &Pal, compact: bool, min_h: f32, add: impl FnOnce(&mut egui::Ui)) {
+    entrance(ui, |ui| {
+        egui::Frame::new()
+            .fill(pal.card)
+            .stroke(Stroke::new(1.0, pal.border))
+            .corner_radius(card_radius(compact))
+            .inner_margin(card_margin(compact))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.set_min_height(min_h);
+                add(ui);
+            });
+    });
+}
+
+/// Card tinted with a status colour: soft fill and a thin matching border (alerts, hero cards).
+pub fn accent_card(ui: &mut egui::Ui, pal: &Pal, compact: bool, color: Color32, add: impl FnOnce(&mut egui::Ui)) {
+    let tint = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 16);
+    let edge = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 110);
+    entrance(ui, |ui| {
+        egui::Frame::new()
+            .fill(pal.card)
+            .stroke(Stroke::new(1.0, edge))
+            .corner_radius(card_radius(compact))
+            .show(ui, |ui| {
+                egui::Frame::new().fill(tint).corner_radius(card_radius(compact)).inner_margin(card_margin(compact)).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    add(ui);
+                });
+            });
+    });
 }
 
 pub fn section_title(ui: &mut egui::Ui, pal: &Pal, text: &str) {

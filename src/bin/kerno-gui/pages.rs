@@ -7,7 +7,7 @@ use std::time::Instant;
 
 use super::theme::{self, Pal};
 use super::widgets;
-use crate::{History, Page};
+use crate::{Clean, CleanJob, History, Page};
 
 const TWO_COL: f32 = 780.0;
 
@@ -28,7 +28,7 @@ fn cols2(ui: &mut egui::Ui, min_width: f32, left: impl FnOnce(&mut egui::Ui), ri
     }
 }
 
-fn level_color(pal: &Pal, level: Level) -> Color32 {
+pub fn level_color(pal: &Pal, level: Level) -> Color32 {
     match level {
         Level::Critical => pal.bad,
         Level::Warning => pal.warn,
@@ -113,15 +113,69 @@ fn legend(ui: &mut egui::Ui, pal: &Pal, color: Color32, text: &str) {
     });
 }
 
+/// Status pill, name and detail in fixed columns so a list of checks lines up.
 fn check_row(ui: &mut egui::Ui, pal: &Pal, ok: bool, name: &str, detail: &str) {
-    ui.horizontal_wrapped(|ui| {
-        if ok {
-            widgets::pill_label(ui, "OK", pal.ok);
-        } else {
-            widgets::pill_label(ui, "Fix", pal.bad);
+    let h = 24.0;
+    ui.horizontal(|ui| {
+        fixed(ui, 46.0, h, |ui| {
+            if ok {
+                widgets::pill_label(ui, "OK", pal.ok);
+            } else {
+                widgets::pill_label(ui, "Fix", pal.bad);
+            }
+        });
+        fixed(ui, 150.0, h, |ui| {
+            ui.add(egui::Label::new(RichText::new(name).strong()).truncate());
+        });
+        ui.add(egui::Label::new(RichText::new(capitalize(detail)).color(pal.muted)).wrap());
+    });
+}
+
+/// A left-aligned cell of exact width.
+fn fixed(ui: &mut egui::Ui, w: f32, h: f32, add: impl FnOnce(&mut egui::Ui)) {
+    ui.allocate_ui_with_layout(egui::vec2(w, h), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+        ui.set_min_width(w);
+        add(ui);
+    });
+}
+
+/// Label/value rows with the value column aligned.
+fn kv_rows(ui: &mut egui::Ui, pal: &Pal, id: &str, rows: &[(&str, String)]) {
+    egui::Grid::new(id).num_columns(2).spacing([24.0, 6.0]).show(ui, |ui| {
+        for (k, v) in rows {
+            ui.label(RichText::new(*k).color(pal.muted));
+            ui.label(v);
+            ui.end_row();
         }
-        ui.label(RichText::new(name).strong());
-        ui.label(RichText::new(capitalize(detail)).color(pal.muted));
+    });
+}
+
+/// Same rule the virtual-memory card has always used, shared with RAM health.
+fn memory_pressure(pal: &Pal, live: &Live) -> (&'static str, Color32) {
+    let commit = pct(live.commit_used, live.commit_limit);
+    let ram = pct(live.ram_used, live.ram_total);
+    if commit >= 90.0 || ram >= 92.0 {
+        ("High", pal.bad)
+    } else if commit >= 78.0 || ram >= 80.0 {
+        ("Elevated", pal.warn)
+    } else {
+        ("Normal", pal.ok)
+    }
+}
+
+/// Row with a title + detail on the left and an action on the right.
+fn action_row(ui: &mut egui::Ui, pal: &Pal, title: &str, detail: &str, action: impl FnOnce(&mut egui::Ui)) {
+    ui.horizontal(|ui| {
+        // Leave room on the right for the button so long details wrap instead of pushing it off.
+        let w = (ui.available_width() - 150.0).max(140.0);
+        ui.allocate_ui_with_layout(egui::vec2(w, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+            ui.set_width(w);
+            ui.label(RichText::new(title).strong());
+            if !detail.is_empty() {
+                ui.add(egui::Label::new(RichText::new(detail).small().color(pal.muted)).wrap());
+            }
+        });
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), action);
     });
 }
 
@@ -147,21 +201,11 @@ fn page_header(ui: &mut egui::Ui, pal: &Pal, title: &str, subtitle: &str) {
 
 // ---------------------------------------------------------------- Overview
 
-#[allow(clippy::too_many_arguments)]
-pub fn overview(
-    ui: &mut egui::Ui,
-    pal: &Pal,
-    cfg: &Config,
-    engine: &mut AlertEngine,
-    st: Option<&Startup>,
-    live: &Live,
-    hist: &History,
-    page: &mut Page,
-) {
+pub fn overview(ui: &mut egui::Ui, pal: &Pal, cfg: &Config, engine: &mut AlertEngine, st: Option<&Startup>, live: &Live, page: &mut Page) {
     let c = compact(cfg);
     page_header(ui, pal, "Overview", &format!("Live view · refreshes every {}s", cfg.behavior.refresh_secs));
 
-    // Banners for active notifications.
+    // Banners for active notifications (the bell in the top bar lists them all).
     let now = Instant::now();
     let banners: Vec<(String, Level, String, String, String)> = engine
         .banners(now)
@@ -174,13 +218,15 @@ pub fn overview(
         let color = level_color(pal, level);
         theme::accent_card(ui, pal, c, color, |ui| {
             ui.horizontal(|ui| {
-                let (dot, _) = ui.allocate_exact_size(egui::vec2(9.0, 9.0), egui::Sense::hover());
+                let (dot, _) = ui.allocate_exact_size(egui::vec2(9.0, 18.0), egui::Sense::hover());
                 ui.painter().circle_filled(dot.center(), 4.5, color);
-                ui.vertical(|ui| {
-                    ui.label(RichText::new(title).strong().color(color));
-                    ui.label(RichText::new(body).small().color(pal.muted));
+                let w = (ui.available_width() - 100.0).max(160.0);
+                ui.allocate_ui_with_layout(egui::vec2(w, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+                    ui.set_width(w);
+                    ui.label(RichText::new(title).strong().color(pal.text));
+                    ui.add(egui::Label::new(RichText::new(body).small().color(pal.muted)).wrap());
                     if !fix.is_empty() {
-                        ui.label(RichText::new(format!("How to fix: {fix}")).small().color(pal.muted));
+                        ui.add(egui::Label::new(RichText::new(format!("How to fix: {fix}")).small().color(color)).wrap());
                     }
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
@@ -196,138 +242,161 @@ pub fn overview(
         engine.dismiss(&id);
     }
 
-    // Hero: battery (or memory on desktops) + 2x2 tiles.
-    cols2(
-        ui,
-        TWO_COL,
-        |ui| {
-            if let Some(b) = &live.battery {
-                let color = if !b.plugged_in && b.percent <= cfg.rules.battery_low {
-                    pal.bad
-                } else if b.is_charging() {
-                    pal.ok
-                } else {
-                    pal.accent
-                };
-                theme::accent_card(ui, pal, c, color, |ui| {
-                    ui.horizontal(|ui| {
-                        widgets::ring(ui, pal, 112.0, b.percent as f64, color, &format!("{}%", b.percent), "battery", pal.muted);
-                        ui.add_space(6.0);
-                        ui.vertical(|ui| {
-                            ui.label(RichText::new("Battery").small().color(pal.muted));
-                            let status = match (b.watts, b.state) {
-                                (Some(w), BatteryState::Charging) => format!("Charging · {}", fmt_watts(w)),
-                                (Some(w), BatteryState::Discharging) => format!("On battery · {}", fmt_watts(w)),
-                                _ => b.state.label().to_string(),
-                            };
-                            ui.label(RichText::new(status).size(17.0).strong().color(color));
-                            let health = b.health.or(st.and_then(|s| s.battery_health));
-                            let mut line1 = String::new();
-                            if let Some(h) = health {
-                                line1.push_str(&format!("Health {h:.0}%"));
-                            }
-                            if let Some(cy) = b.cycle_count {
-                                if !line1.is_empty() {
-                                    line1.push_str(" · ");
-                                }
-                                line1.push_str(&format!("{cy} cycles"));
-                            }
-                            if !line1.is_empty() {
-                                ui.label(RichText::new(line1).small().color(pal.muted));
-                            }
-                            if let (Some(f), Some(d)) = (b.full_wh, b.design_wh) {
-                                ui.label(RichText::new(format!("{f:.1} of {d:.1} Wh capacity")).small().color(pal.muted));
-                            }
-                            ui.add_space(4.0);
-                            if widgets::pill(ui, pal, "Battery details", false).clicked() {
-                                *page = Page::Battery;
-                            }
-                        });
-                    });
+    // Hero: battery on laptops, memory on desktops.
+    if let Some(b) = &live.battery {
+        let color = if !b.plugged_in && b.percent <= cfg.rules.battery_low {
+            pal.bad
+        } else if b.is_charging() {
+            pal.ok
+        } else {
+            pal.accent
+        };
+        theme::card(ui, pal, c, |ui| {
+            ui.horizontal(|ui| {
+                widgets::ring(ui, pal, 108.0, b.percent as f64 / 100.0, color, &format!("{}%", b.percent), "battery", pal.muted);
+                ui.add_space(10.0);
+                ui.vertical(|ui| {
+                    ui.add_space(8.0);
+                    ui.label(RichText::new("Battery").small().color(pal.muted));
+                    let status = match (b.watts, b.state) {
+                        (Some(w), BatteryState::Charging) => format!("Charging · {}", fmt_watts(w)),
+                        (Some(w), BatteryState::Discharging) => format!("On battery · {}", fmt_watts(w)),
+                        _ => b.state.label().to_string(),
+                    };
+                    ui.label(RichText::new(status).size(18.0).strong().color(color));
+                    let health = b.health.or(st.and_then(|s| s.battery_health));
+                    let mut line = Vec::new();
+                    if let Some(h) = health {
+                        line.push(format!("Health {h:.0}%"));
+                    }
+                    if let (Some(f), Some(d)) = (b.full_wh, b.design_wh) {
+                        line.push(format!("{f:.1} of {d:.1} Wh"));
+                    }
+                    if let Some(cy) = b.cycle_count {
+                        line.push(format!("{cy} cycles"));
+                    }
+                    if !line.is_empty() {
+                        ui.label(RichText::new(line.join(" · ")).small().color(pal.muted));
+                    }
                 });
-            } else {
-                let ram = pct(live.ram_used, live.ram_total);
-                let (color, _) = pal.level(ram);
-                theme::accent_card(ui, pal, c, color, |ui| {
-                    ui.horizontal(|ui| {
-                        widgets::ring(ui, pal, 112.0, ram, color, &format!("{ram:.0}%"), "memory", pal.muted);
-                        ui.add_space(6.0);
-                        ui.vertical(|ui| {
-                            ui.label(RichText::new("Memory").small().color(pal.muted));
-                            ui.label(RichText::new(format!("{:.1} of {:.1} GB", live.ram_used / GB, live.ram_total / GB)).size(17.0).strong());
-                            ui.label(RichText::new("No battery detected on this PC").small().color(pal.muted));
-                            ui.add_space(4.0);
-                            if widgets::pill(ui, pal, "Performance", false).clicked() {
-                                *page = Page::Performance;
-                            }
-                        });
-                    });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if widgets::pill(ui, pal, "Battery details", false).clicked() {
+                        *page = Page::Battery;
+                    }
                 });
-            }
-        },
-        |ui| {
-            ui.columns(2, |t| {
-                let (cpu_color, _) = pal.level(live.cpu);
-                widgets::stat_tile(&mut t[0], pal, "CPU", &format!("{:.0}%", live.cpu), "", Some(cpu_color), Some(live.cpu / 100.0));
-                let ram = pct(live.ram_used, live.ram_total);
-                let (ram_color, _) = pal.level(ram);
-                widgets::stat_tile(&mut t[1], pal, "Memory", &format!("{ram:.0}%"), &format!("{:.1} / {:.1} GB", live.ram_used / GB, live.ram_total / GB), Some(ram_color), Some(ram / 100.0));
-                if let Some(g) = &live.gpu {
-                    let (gc, _) = pal.level(g.util);
-                    widgets::stat_tile(&mut t[0], pal, "GPU", &format!("{:.0}%", g.util), &format!("{} · {:.1} / {:.0} GB", fmt_temp(g.temp, cfg.units.temperature), g.mem_used / 1024.0, g.mem_total / 1024.0), Some(gc), Some(g.util / 100.0));
-                } else {
-                    widgets::stat_tile(&mut t[0], pal, "GPU", "—", "No NVIDIA GPU data", None, None);
-                }
-                if let Some(st) = st {
-                    let score = st.security.score;
-                    let color = score_color(pal, score);
-                    widgets::stat_tile(&mut t[1], pal, "Security", &format!("{score}"), &format!("{} · {} issue(s)", st.security.rating(), st.security.failed().len()), Some(color), Some(score as f64 / 100.0));
-                } else {
-                    widgets::stat_tile(&mut t[1], pal, "Security", "…", "Checking", None, None);
-                }
             });
-        },
-    );
+        });
+    } else {
+        let ram = pct(live.ram_used, live.ram_total);
+        let (color, _) = pal.level(ram);
+        theme::card(ui, pal, c, |ui| {
+            ui.horizontal(|ui| {
+                widgets::ring(ui, pal, 108.0, ram / 100.0, color, &format!("{ram:.0}%"), "memory", pal.muted);
+                ui.add_space(10.0);
+                ui.vertical(|ui| {
+                    ui.add_space(8.0);
+                    ui.label(RichText::new("Memory").small().color(pal.muted));
+                    ui.label(RichText::new(format!("{:.1} of {:.1} GB", live.ram_used / GB, live.ram_total / GB)).size(18.0).strong());
+                    ui.label(RichText::new("No battery on this PC").small().color(pal.muted));
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if widgets::pill(ui, pal, "Performance", false).clicked() {
+                        *page = Page::Performance;
+                    }
+                });
+            });
+        });
+    }
     card_gap(ui, c);
 
+    // Four equal tiles: one row when wide, 2x2 when narrow.
+    let ram = pct(live.ram_used, live.ram_total);
+    let tiles = |t: &mut [egui::Ui], idx: [usize; 4]| {
+        let (cpu_color, _) = pal.level(live.cpu);
+        widgets::stat_tile(&mut t[idx[0]], pal, "CPU", &format!("{:.0}%", live.cpu), "", Some(cpu_color), Some(live.cpu / 100.0));
+        let (ram_color, _) = pal.level(ram);
+        widgets::stat_tile(&mut t[idx[1]], pal, "Memory", &format!("{ram:.0}%"), &format!("{:.1} / {:.1} GB", live.ram_used / GB, live.ram_total / GB), Some(ram_color), Some(ram / 100.0));
+        if let Some(g) = &live.gpu {
+            let (gc, _) = pal.level(g.util);
+            let sub = format!("{} · {:.1} / {:.0} GB", fmt_temp(g.temp, cfg.units.temperature), g.mem_used / 1024.0, g.mem_total / 1024.0);
+            widgets::stat_tile(&mut t[idx[2]], pal, "GPU", &format!("{:.0}%", g.util), &sub, Some(gc), Some(g.util / 100.0));
+        } else {
+            widgets::stat_tile(&mut t[idx[2]], pal, "GPU", "—", "No NVIDIA GPU data", None, None);
+        }
+        if let Some(st) = st {
+            let score = st.security.score;
+            let sub = format!("{} · {} issue(s)", st.security.rating(), st.security.failed().len());
+            widgets::stat_tile(&mut t[idx[3]], pal, "Security", &format!("{score}"), &sub, Some(score_color(pal, score)), Some(score as f64 / 100.0));
+        } else {
+            widgets::stat_tile(&mut t[idx[3]], pal, "Security", "…", "Checking", None, None);
+        }
+    };
+    if ui.available_width() >= 900.0 {
+        ui.columns(4, |t| tiles(t, [0, 1, 2, 3]));
+    } else {
+        ui.columns(2, |t| tiles(t, [0, 1, 0, 1]));
+    }
+    card_gap(ui, c);
+
+    let min_h = 150.0;
     cols2(
         ui,
         TWO_COL,
+        |ui| virtual_memory_card(ui, pal, c, live, min_h),
         |ui| {
-            virtual_memory_card(ui, pal, c, live);
-        },
-        |ui| {
-            theme::card(ui, pal, c, |ui| {
-                let n = engine.unread_count();
+            theme::card_min(ui, pal, c, min_h, |ui| {
                 ui.horizontal(|ui| {
-                    theme::section_title(ui, pal, &format!("Notifications · {n}"));
+                    theme::section_title(ui, pal, "RAM health");
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if widgets::pill(ui, pal, "View all", false).clicked() {
-                            *page = Page::Notifications;
+                        if widgets::pill(ui, pal, "Details", false).clicked() {
+                            *page = Page::Performance;
                         }
                     });
                 });
-                ui.add_space(4.0);
-                if engine.active().is_empty() {
-                    ui.label(RichText::new("You're all caught up.").strong().color(pal.ok));
-                    ui.label(RichText::new("New alerts appear here when something needs attention.").small().color(pal.muted));
-                } else {
-                    for n in engine.active().iter().take(4) {
-                        ui.horizontal(|ui| {
-                            let (dot, _) = ui.allocate_exact_size(egui::vec2(9.0, 9.0), egui::Sense::hover());
-                            ui.painter().circle_filled(dot.center(), 4.5, level_color(pal, n.level));
-                            ui.vertical(|ui| {
-                                ui.label(RichText::new(&n.title).strong());
-                                ui.label(RichText::new(format!("{} · {}", n.category.label(), fmt_ago(n.raised))).small().color(pal.muted));
-                            });
-                        });
-                        ui.add_space(4.0);
-                    }
-                }
+                ram_summary(ui, pal, live);
+                ui.add_space(6.0);
+                memreduct_button(ui, pal, st);
             });
         },
     );
-    let _ = hist;
+}
+
+/// Pressure, free memory and the three biggest users.
+fn ram_summary(ui: &mut egui::Ui, pal: &Pal, live: &Live) {
+    let (pressure, color) = memory_pressure(pal, live);
+    let avail = (live.ram_total - live.ram_used).max(0.0);
+    ui.horizontal(|ui| {
+        widgets::pill_label(ui, pressure, color);
+        ui.label(RichText::new(format!("{:.1} GB free of {:.1} GB", avail / GB, live.ram_total / GB)).color(pal.muted));
+    });
+    let top: Vec<String> = live
+        .apps
+        .iter()
+        .take(3)
+        .map(|a| format!("{} {:.0}%", friendly(&a.name), pct(a.mem as f64, live.ram_total)))
+        .collect();
+    if !top.is_empty() {
+        ui.label(RichText::new(format!("Biggest: {}", top.join(" · "))).small().color(pal.muted));
+    }
+}
+
+/// Opens Mem Reduct when installed (it asks for admin itself), otherwise links to its official releases.
+fn memreduct_button(ui: &mut egui::Ui, pal: &Pal, st: Option<&Startup>) {
+    let path = st.and_then(|s| s.ram.memreduct.as_ref());
+    ui.horizontal(|ui| match path {
+        Some(p) => {
+            if widgets::pill(ui, pal, "Clean memory", true).on_hover_text("Opens Mem Reduct. Windows asks for admin permission.").clicked() {
+                shell_open(&p.to_string_lossy());
+            }
+            ui.label(RichText::new("with Mem Reduct").small().color(pal.muted));
+        }
+        None => {
+            if widgets::pill(ui, pal, "Get Mem Reduct", false).on_hover_text(MEMREDUCT_URL).clicked() {
+                shell_open(MEMREDUCT_URL);
+            }
+            ui.label(RichText::new("Free tool to clean memory (not installed)").small().color(pal.muted));
+        }
+    });
 }
 
 fn score_color(pal: &Pal, score: u32) -> Color32 {
@@ -340,8 +409,8 @@ fn score_color(pal: &Pal, score: u32) -> Color32 {
     }
 }
 
-fn virtual_memory_card(ui: &mut egui::Ui, pal: &Pal, c: bool, live: &Live) {
-    theme::card(ui, pal, c, |ui| {
+fn virtual_memory_card(ui: &mut egui::Ui, pal: &Pal, c: bool, live: &Live, min_h: f32) {
+    theme::card_min(ui, pal, c, min_h, |ui| {
         theme::section_title(ui, pal, "Virtual memory");
         ui.add_space(2.0);
         let in_use = live.ram_used;
@@ -367,15 +436,7 @@ fn virtual_memory_card(ui: &mut egui::Ui, pal: &Pal, c: bool, live: &Live) {
             legend(ui, pal, pal.ok, &format!("Cached {:.1} GB", cached / GB));
             legend(ui, pal, pal.track, &format!("Free {:.1} GB", free / GB));
         });
-        let commit_pct = pct(live.commit_used, live.commit_limit);
-        let ram_pct = pct(live.ram_used, live.ram_total);
-        let (pressure, color) = if commit_pct >= 90.0 || ram_pct >= 92.0 {
-            ("High", pal.bad)
-        } else if commit_pct >= 78.0 || ram_pct >= 80.0 {
-            ("Elevated", pal.warn)
-        } else {
-            ("Normal", pal.ok)
-        };
+        let (pressure, color) = memory_pressure(pal, live);
         ui.add_space(4.0);
         ui.label(RichText::new(format!("Memory pressure: {pressure}")).small().strong().color(color));
         let _ = total;
@@ -524,7 +585,7 @@ fn kv(ui: &mut egui::Ui, pal: &Pal, k: &str, v: &str) {
 
 // ---------------------------------------------------------------- Performance
 
-pub fn performance(ui: &mut egui::Ui, pal: &Pal, cfg: &Config, live: &Live, hist: &History, by_cpu: &mut bool) {
+pub fn performance(ui: &mut egui::Ui, pal: &Pal, cfg: &Config, st: Option<&Startup>, live: &Live, hist: &History, by_cpu: &mut bool) {
     let c = compact(cfg);
     page_header(ui, pal, "Performance", "Live CPU, memory, virtual memory and GPU");
 
@@ -622,6 +683,9 @@ pub fn performance(ui: &mut egui::Ui, pal: &Pal, cfg: &Config, live: &Live, hist
     });
     card_gap(ui, c);
 
+    ram_health_card(ui, pal, c, st, live, hist);
+    card_gap(ui, c);
+
     theme::card(ui, pal, c, |ui| {
         ui.horizontal(|ui| {
             theme::section_title(ui, pal, "Top apps");
@@ -656,6 +720,73 @@ pub fn performance(ui: &mut egui::Ui, pal: &Pal, cfg: &Config, live: &Live, hist
         if cfg.layout.show_launchers && !live.launchers.is_empty() {
             ui.add_space(6.0);
             ui.label(RichText::new(format!("{} open in the background. Close before gaming to free memory.", live.launchers.join(", "))).small().color(pal.warn));
+        }
+    });
+}
+
+/// Live pressure, leak watch, installed sticks, last memory test, and the cleanup / test actions.
+fn ram_health_card(ui: &mut egui::Ui, pal: &Pal, c: bool, st: Option<&Startup>, live: &Live, hist: &History) {
+    theme::card(ui, pal, c, |ui| {
+        theme::section_title(ui, pal, "RAM health");
+        ui.add_space(4.0);
+        ram_summary(ui, pal, live);
+
+        let growing = hist.growing_apps(live);
+        ui.add_space(6.0);
+        if growing.is_empty() {
+            ui.label(RichText::new("No app's memory is climbing steadily since Kerno opened.").small().color(pal.muted));
+        } else {
+            for (name, gained) in growing.iter().take(3) {
+                ui.label(
+                    RichText::new(format!("{} grew by {} since Kerno opened: possible memory leak, restart it", friendly(name), crate::fmt_size(*gained)))
+                        .small()
+                        .color(pal.warn),
+                );
+            }
+        }
+
+        widgets::divider(ui, pal);
+        match st {
+            None => loading(ui, pal, "Reading memory hardware…"),
+            Some(st) => {
+                let ram = &st.ram;
+                let mut rows: Vec<(&str, String)> = Vec::new();
+                if !ram.sticks.is_empty() {
+                    let sizes: Vec<String> = ram.sticks.iter().map(|s| format!("{:.0} GB", s.gb)).collect();
+                    let speed = ram.sticks.iter().map(|s| s.speed).min().unwrap_or(0);
+                    rows.push(("Installed", format!("{} stick(s): {}", ram.sticks.len(), sizes.join(" + "))));
+                    if speed > 0 {
+                        rows.push(("Speed", format!("{speed} MT/s")));
+                    }
+                    let mut makers: Vec<&str> = ram.sticks.iter().map(|s| s.maker.as_str()).filter(|m| !m.is_empty()).collect();
+                    makers.sort_unstable();
+                    makers.dedup();
+                    if !makers.is_empty() {
+                        rows.push(("Maker", makers.join(", ")));
+                    }
+                }
+                rows.push((
+                    "Last memory test",
+                    match (ram.diag_ok, &ram.diag_date) {
+                        (None, _) => "Never run".into(),
+                        (Some(true), d) => format!("No errors{}", d.as_ref().map_or(String::new(), |d| format!(" · {d}"))),
+                        (Some(false), d) => format!("Errors found{}: a RAM stick may be failing", d.as_ref().map_or(String::new(), |d| format!(" · {d}"))),
+                    },
+                ));
+                kv_rows(ui, pal, "ram_hw", &rows);
+                if let Some(a) = ram.advice() {
+                    ui.add(egui::Label::new(RichText::new(a).small().color(pal.warn)).wrap());
+                }
+                ui.add_space(8.0);
+                memreduct_button(ui, pal, Some(st));
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    if widgets::pill(ui, pal, "Test RAM…", false).on_hover_text("Opens Windows Memory Diagnostic. It asks to restart, then checks RAM before Windows loads.").clicked() {
+                        shell_open(&memory_test_path());
+                    }
+                    ui.label(RichText::new("Windows Memory Diagnostic · needs a restart").small().color(pal.muted));
+                });
+            }
         }
     });
 }
@@ -815,63 +946,127 @@ pub fn network(ui: &mut egui::Ui, pal: &Pal, cfg: &Config, live: &Live, hist: &H
 
 // ---------------------------------------------------------------- Storage
 
-pub fn storage(ui: &mut egui::Ui, pal: &Pal, cfg: &Config, live: &Live) {
+pub fn storage(ui: &mut egui::Ui, pal: &Pal, cfg: &Config, live: &Live, clean: &mut Clean) {
     let c = compact(cfg);
-    page_header(ui, pal, "Storage", "Space on every drive");
+    clean.ensure_scanned();
+    page_header(ui, pal, "Storage", "Space on every drive, and junk you can clear");
     if live.disks.is_empty() {
         theme::card(ui, pal, c, |ui| {
             ui.label(RichText::new("No drives reported.").color(pal.muted));
         });
-        return;
+        card_gap(ui, c);
     }
     for d in &live.disks {
         let used = pct(d.total - d.free, d.total);
         let low = d.total > 0.0 && (d.free / d.total < 0.10 || d.free < cfg.rules.disk_low_gb * GB);
-        let color = if low { pal.bad } else if used >= 85.0 { pal.warn } else { pal.ok };
+        let (color, note) = if low {
+            (pal.bad, "Almost full: clean up below or remove large files")
+        } else if used >= 75.0 {
+            (pal.warn, "Filling up: clearing temporary files can help")
+        } else {
+            (pal.ok, "Healthy amount of free space")
+        };
         theme::card(ui, pal, c, |ui| {
             ui.horizontal(|ui| {
                 widgets::ring(ui, pal, 84.0, used / 100.0, color, &format!("{used:.0}%"), "used", pal.muted);
                 ui.add_space(10.0);
                 ui.vertical(|ui| {
+                    ui.add_space(6.0);
                     ui.label(RichText::new(&d.mount).size(17.0).strong());
                     ui.label(RichText::new(format!("{:.0} GB free of {:.0} GB", d.free / GB, d.total / GB)).color(pal.muted));
-                    ui.add_space(4.0);
-                    if low {
-                        ui.label(RichText::new("Almost full: clear space or run Disk Cleanup").small().color(pal.bad));
-                    } else {
-                        ui.label(RichText::new("Plenty of free space").small().color(pal.muted));
-                    }
+                    ui.label(RichText::new(note).small().color(if low || used >= 75.0 { color } else { pal.muted }));
                 });
             });
         });
         card_gap(ui, c);
     }
+
+    let s = clean.state.lock().unwrap();
+    let busy = s.busy;
+    let (temp, bin, last) = (s.temp, s.bin, s.last.clone());
+    drop(s);
+    let mut ask: Option<CleanJob> = None;
+    theme::card(ui, pal, c, |ui| {
+        theme::section_title(ui, pal, "Clean up");
+        ui.label(RichText::new("Nothing is deleted until you confirm.").small().color(pal.muted));
+        ui.add_space(8.0);
+
+        let temp_detail = match temp {
+            None => "Measuring…".to_string(),
+            Some(u) => format!("{} in {} file(s) · skips anything from the last 24 hours or in use", crate::fmt_size(u.bytes), u.files),
+        };
+        action_row(ui, pal, "Temporary files", &temp_detail, |ui| {
+            clean_button(ui, pal, busy, CleanJob::Temp, "Clean", temp.is_some_and(|u| u.files > 0), &mut ask);
+        });
+        widgets::divider(ui, pal);
+        // `temp` is filled by the same scan, so `None` there means the scan is still running.
+        let bin_detail = match bin {
+            None if temp.is_none() => "Measuring…".to_string(),
+            None => "Couldn't read the Recycle Bin".to_string(),
+            Some(u) if u.files == 0 => "Already empty".to_string(),
+            Some(u) => format!("{} in {} item(s) · emptying can't be undone", crate::fmt_size(u.bytes), u.files),
+        };
+        action_row(ui, pal, "Recycle Bin", &bin_detail, |ui| {
+            clean_button(ui, pal, busy, CleanJob::RecycleBin, "Empty", bin.is_some_and(|u| u.files > 0), &mut ask);
+        });
+        if let Some((job, msg)) = last.filter(|(j, _)| matches!(j, CleanJob::Temp | CleanJob::RecycleBin)) {
+            ui.add_space(6.0);
+            let what = if job == CleanJob::Temp { "Temporary files" } else { "Recycle Bin" };
+            ui.label(RichText::new(format!("{what}: {msg}")).small().color(pal.ok));
+        }
+    });
+    if ask.is_some() {
+        clean.confirm = ask;
+    }
+}
+
+/// Pill that asks for confirmation (via `ask`), or a spinner while that job runs.
+fn clean_button(ui: &mut egui::Ui, pal: &Pal, busy: Option<CleanJob>, job: CleanJob, label: &str, enabled: bool, ask: &mut Option<CleanJob>) {
+    if busy == Some(job) {
+        ui.spinner();
+        ui.label(RichText::new("Cleaning…").small().color(pal.muted));
+    } else {
+        let resp = ui.add_enabled_ui(enabled && busy.is_none(), |ui| widgets::pill(ui, pal, label, false)).inner;
+        if resp.clicked() {
+            *ask = Some(job);
+        }
+    }
 }
 
 // ---------------------------------------------------------------- Gaming
 
-pub fn gaming(ui: &mut egui::Ui, pal: &Pal, cfg: &Config, st: Option<&Startup>, live: &Live) {
+pub fn gaming(ui: &mut egui::Ui, pal: &Pal, cfg: &Config, st: Option<&Startup>, live: &Live, clean: &mut Clean) {
     let c = compact(cfg);
-    page_header(ui, pal, "Gaming", "Valorant readiness, FPS settings and background launchers");
+    clean.ensure_scanned();
+    page_header(ui, pal, "Gaming", "Valorant and Roblox readiness, FPS settings and background launchers");
     let Some(st) = st else {
         theme::card(ui, pal, c, |ui| loading(ui, pal, "Running gaming checks…"));
         return;
     };
-    theme::card(ui, pal, c, |ui| {
-        theme::section_title(ui, pal, "Valorant ready?");
-        ui.add_space(4.0);
-        for ch in &st.valorant {
-            check_row(ui, pal, ch.ok, ch.name, &ch.detail);
-        }
-    });
+    cols2(
+        ui,
+        TWO_COL,
+        |ui| {
+            theme::card_min(ui, pal, c, 128.0, |ui| {
+                theme::section_title(ui, pal, "Valorant ready?");
+                ui.add_space(4.0);
+                for ch in &st.valorant {
+                    check_row(ui, pal, ch.ok, ch.name, &ch.detail);
+                }
+            });
+        },
+        |ui| {
+            theme::card_min(ui, pal, c, 128.0, |ui| {
+                theme::section_title(ui, pal, "FPS");
+                ui.add_space(4.0);
+                for ch in &st.fps {
+                    check_row(ui, pal, ch.ok, ch.name, &ch.detail);
+                }
+            });
+        },
+    );
     card_gap(ui, c);
-    theme::card(ui, pal, c, |ui| {
-        theme::section_title(ui, pal, "FPS");
-        ui.add_space(4.0);
-        for ch in &st.fps {
-            check_row(ui, pal, ch.ok, ch.name, &ch.detail);
-        }
-    });
+    roblox_card(ui, pal, c, st, live, clean);
     card_gap(ui, c);
     theme::card(ui, pal, c, |ui| {
         theme::section_title(ui, pal, "Background launchers");
@@ -883,6 +1078,91 @@ pub fn gaming(ui: &mut egui::Ui, pal: &Pal, cfg: &Config, st: Option<&Startup>, 
             ui.label(RichText::new("Close them before gaming for more RAM and FPS.").small().color(pal.muted));
         }
     });
+}
+
+fn roblox_card(ui: &mut egui::Ui, pal: &Pal, c: bool, st: &Startup, live: &Live, clean: &mut Clean) {
+    let rb = &st.roblox;
+    let logs = clean.state.lock().unwrap().roblox_logs;
+    let (busy, last) = {
+        let s = clean.state.lock().unwrap();
+        (s.busy, s.last.clone())
+    };
+    let mut ask: Option<CleanJob> = None;
+    theme::card(ui, pal, c, |ui| {
+        ui.horizontal(|ui| {
+            theme::section_title(ui, pal, "Roblox");
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if live.roblox_procs > 0 {
+                    let n = live.roblox_procs;
+                    widgets::pill_label(ui, &if n == 1 { "Running".to_string() } else { format!("Running · {n} windows") }, pal.ok);
+                } else if rb.installed {
+                    widgets::pill_label(ui, "Not running", pal.muted);
+                } else {
+                    widgets::pill_label(ui, "Not installed", pal.muted);
+                }
+            });
+        });
+        if !rb.installed && live.roblox_procs == 0 {
+            ui.label(RichText::new("Roblox isn't installed for this Windows user.").small().color(pal.muted));
+            return;
+        }
+        ui.add_space(4.0);
+
+        if let Some(a) = live.apps.iter().find(|a| a.name.eq_ignore_ascii_case(kerno::roblox::PLAYER_EXE)) {
+            let (cc, _) = pal.level(a.cpu as f64);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(format!("Using {} memory", crate::fmt_size(a.mem))).strong());
+                ui.label(RichText::new(format!("· {:.0}% CPU", a.cpu)).color(cc));
+                ui.label(RichText::new(format!("· {:.0}% of your RAM", pct(a.mem as f64, live.ram_total))).color(pal.muted));
+            });
+            ui.add_space(4.0);
+        }
+
+        let (cap, cap_low) = kerno::roblox::fps_cap_label(rb.fps_cap);
+        let mut rows: Vec<(&str, String)> = vec![
+            ("Frame rate cap", cap),
+            ("Graphics", kerno::roblox::graphics_label(rb.graphics)),
+            ("Display", rb.fullscreen.map_or("Not set".into(), |f| if f { "Fullscreen".into() } else { "Windowed".into() })),
+            ("Launcher", rb.bootstrapper.unwrap_or("Official Roblox").into()),
+        ];
+        if rb.studio {
+            rows.push(("Studio", "Installed".into()));
+        }
+        kv_rows(ui, pal, "roblox_kv", &rows);
+        ui.add_space(6.0);
+
+        check_row(ui, pal, !cap_low, "Frame rate", if cap_low { "capped at 60 or less: raise Maximum Frame Rate in Roblox settings" } else { "not holding you back" });
+        check_row(
+            ui,
+            pal,
+            !rb.in_startup,
+            "Startup",
+            if rb.in_startup { "starts with Windows: turn it off in Task Manager > Startup apps" } else { "doesn't start with Windows" },
+        );
+        let heavy = live.apps.iter().take(5).filter(|a| !a.name.eq_ignore_ascii_case(kerno::roblox::PLAYER_EXE) && pct(a.mem as f64, live.ram_total) >= 10.0).count();
+        check_row(
+            ui,
+            pal,
+            heavy == 0,
+            "Memory headroom",
+            &if heavy == 0 { "no other app is using 10% or more of RAM".to_string() } else { format!("{heavy} other app(s) use 10%+ of RAM: close them for smoother play") },
+        );
+
+        widgets::divider(ui, pal);
+        let detail = match logs {
+            None => "Measuring…".to_string(),
+            Some(u) => format!("{} in {} file(s) · only needed when reporting a crash", crate::fmt_size(u.bytes), u.files),
+        };
+        action_row(ui, pal, "Roblox logs", &detail, |ui| {
+            clean_button(ui, pal, busy, CleanJob::RobloxLogs, "Clear", logs.is_some_and(|u| u.files > 0), &mut ask);
+        });
+        if let Some((_, msg)) = last.filter(|(j, _)| *j == CleanJob::RobloxLogs) {
+            ui.label(RichText::new(msg).small().color(pal.ok));
+        }
+    });
+    if ask.is_some() {
+        clean.confirm = ask;
+    }
 }
 
 // ---------------------------------------------------------------- Startup

@@ -6,15 +6,15 @@ Your Windows PC's health in one glance, as a desktop app or in the terminal.
 
 ## What it shows
 
-The desktop app has a sidebar with these pages:
+The desktop app has a sidebar with these pages, plus a top bar with a **notification bell** (red unread badge, dropdown of recent alerts) and a **settings gear**. Cards fade and slide in when the app opens or you switch pages; this is skipped when Windows' "Animation effects" setting is off.
 
-- **Overview:** live health banners, battery ring, CPU / Memory / GPU / Security tiles, virtual memory card, recent notifications
+- **Overview:** live health banners, battery ring, CPU / Memory / GPU / Security tiles, virtual memory and RAM health cards
 - **Battery:** charge ring, signed charge/discharge watts, health, cycles, charge / full / design capacity, voltage, temperature, time to full or empty, chemistry and model, charge and power-draw history, plus a **charge-limit reminder** that tells you when to unplug
-- **Performance:** CPU, RAM and GPU rings, sparklines, top apps by RAM or CPU (grouped, so Chrome is one row, not 30), virtual memory breakdown
+- **Performance:** CPU, RAM and GPU rings, sparklines, top apps by RAM or CPU (grouped, so Chrome is one row, not 30), virtual memory breakdown, and **RAM health**: memory pressure, biggest users, apps whose memory keeps climbing (possible leaks), installed sticks and speed, single-channel / mismatched-speed advice, last Windows Memory Diagnostic result, plus buttons to open **Mem Reduct** and Windows Memory Diagnostic
 - **Security:** a read-only audit scored out of 100, with what to fix
 - **Network:** live download / upload, ping with average, jitter and packet loss, apps with the most open connections
-- **Storage:** free space on every drive
-- **Gaming:** Valorant readiness (TPM 2.0, Secure Boot, Vanguard driver), FPS checks (power plan, Game Mode, Game Bar recording), background launchers
+- **Storage:** free space on every drive, and **clean up**: temporary files (`%TEMP%`) and the Recycle Bin
+- **Gaming:** Valorant readiness (TPM 2.0, Secure Boot, Vanguard driver), FPS checks (power plan, Game Mode, Game Bar recording), **Roblox** (running or not, its memory and CPU, frame-rate cap, graphics level, fullscreen, Bloxstrap/Fishstrap launcher, starts-with-Windows check, memory headroom, clear old Roblox logs), background launchers
 - **Startup:** apps that launch with Windows, system specs, recent crashes and problem devices
 - **Notifications:** the notification centre, with snooze and dismiss
 - **Settings:** everything below
@@ -28,6 +28,16 @@ Problems show up as notifications, not just a list:
 - **Banners** appear at the top of Overview while a problem is active and clear on their own when it goes away; the notification centre keeps everything until you dismiss or clear it
 - **Snooze** for a configurable time, **dismiss**, **quiet hours** (also works across midnight), and per-category mute
 - Thresholds for every rule are adjustable in Settings
+
+## Clean up
+
+Everything here runs only when you click it and confirm:
+
+- **Temporary files:** deletes files in `%TEMP%` older than 24 hours. Files in use are skipped. It never follows links or junctions out of the folder, and never deletes the folder itself.
+- **Recycle Bin:** empties it permanently, after a dialog that says it can't be undone.
+- **Roblox logs:** deletes Roblox log files older than 24 hours.
+
+Mem Reduct and Windows Memory Diagnostic are separate programs: Kerno only opens them, and Windows asks for admin permission itself.
 
 ## Virtual memory
 
@@ -93,12 +103,12 @@ No admin rights needed.
 
 ## Privacy and security
 
-- **Read-only.** Kerno only reads system info. It changes nothing.
+- **Read-only by default.** Kerno only reads system info. The only things it ever deletes are the cleanup items above, and only after you confirm.
 - **One file saved.** Your settings in `%APPDATA%\Kerno\config.json`. No logs, no telemetry.
 - **Network:** a ping to your configured host (default `1.1.1.1`). Nothing else, no uploads.
 - **No paths shown.** Startup apps are listed by name only, since their paths include your Windows user name.
 - Windows checks call built-in tools (`tpmtool`, `reg`, `sc`, `netstat`, `ping`, `wevtutil`, `pnputil`, `powercfg`, `nvidia-smi`, `powershell`) by their full `System32` path, so a fake exe elsewhere can't be run instead.
-- **Nothing is changed by the security checks.** They only read settings and status.
+- **Nothing is changed by the security checks.** They only read settings and status. Roblox settings are read from its own files, never edited.
 
 ## Limits
 
